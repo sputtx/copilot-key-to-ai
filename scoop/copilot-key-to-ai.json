@@ -1,0 +1,23 @@
+{
+    "version": "1.0.0",
+    "description": "Ultra-lightweight Windows 11 system tray app to remap the Copilot key to Gemini, Claude, ChatGPT, Antigravity, Cursor, Perplexity, LM Studio, Grok, or any custom app/URL.",
+    "homepage": "https://github.com/sputtx/copilot-key-to-ai",
+    "license": "MIT",
+    "url": "https://github.com/sputtx/copilot-key-to-ai/releases/download/v1.0.0/CopilotKeyToAI-v1.0.0.zip",
+    "hash": "e37394b1dff3420645ce002df2339aaa8f61868eda58b6d146d719e02c1e3f41",
+    "pre_install": [
+        "$csc = @(\"$env:SystemRoot\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe\", \"$env:SystemRoot\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe\") | Where-Object { Test-Path $_ } | Select-Object -First 1",
+        "& $csc /nologo /target:winexe /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Xml.dll /out:\"$dir\\CopilotKeyToAI.exe\" \"$dir\\CopilotKeyToAI.cs\""
+    ],
+    "bin": "CopilotKeyToAI.exe",
+    "shortcuts": [
+        [
+            "CopilotKeyToAI.exe",
+            "Copilot Key to AI"
+        ]
+    ],
+    "checkver": "github",
+    "autoupdate": {
+        "url": "https://github.com/sputtx/copilot-key-to-ai/releases/download/v$version/CopilotKeyToAI-v$version.zip"
+    }
+}

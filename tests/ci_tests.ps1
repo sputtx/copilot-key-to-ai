@@ -11,6 +11,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $sourceFile = Join-Path $repoRoot 'CopilotKeyToAI.cs'
 $installScript = Join-Path $repoRoot 'install.ps1'
 $uninstallScript = Join-Path $repoRoot 'uninstall.ps1'
+$webInstallScript = Join-Path $repoRoot 'web-install.ps1'
 
 function Unwrap-Args([object[]]$items) {
     $arr = New-Object 'object[]' $items.Count
@@ -38,7 +39,7 @@ function Assert-Check($Name, [bool]$Condition, $Detail = "") {
 }
 
 Write-Host "=== 1. POWERSHELL SCRIPT SYNTAX VALIDATION ===" -ForegroundColor Cyan
-foreach ($scriptPath in @($installScript, $uninstallScript)) {
+foreach ($scriptPath in @($installScript, $uninstallScript, $webInstallScript)) {
     $parseErrors = $null
     [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$parseErrors) | Out-Null
     Assert-Check "PS1 Syntax: $(Split-Path -Leaf $scriptPath)" ($parseErrors.Count -eq 0) "Errors=$($parseErrors.Count)"

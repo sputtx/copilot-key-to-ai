@@ -39,6 +39,12 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Copy-Item -Path $sourceFile -Destination $targetSrc -Force
+foreach ($helper in @('uninstall.ps1', 'Uninstall.cmd')) {
+    $helperPath = Join-Path $PSScriptRoot $helper
+    if (Test-Path $helperPath) {
+        Copy-Item -Path $helperPath -Destination (Join-Path $installDir $helper) -Force
+    }
+}
 
 # Register autostart for current user (no UAC required)
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'

@@ -1,8 +1,9 @@
 # Copilot Key to AI (Windows 11 System Tray Switcher)
 
+[![Release](https://img.shields.io/github/v/release/sputtx/copilot-key-to-ai?color=0078D6&label=release)](https://github.com/sputtx/copilot-key-to-ai/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011-0078D6?logo=windows11&logoColor=white)](https://github.com/sputtx/copilot-key-to-ai)
 [![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)](https://github.com/sputtx/copilot-key-to-ai)
-[![Tests](https://img.shields.io/badge/tests-passing-brightgreen)](tests/ci_tests.ps1)
+[![Tests](https://img.shields.io/badge/tests-52%20passing-brightgreen)](tests/ci_tests.ps1)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 An ultra-lightweight, zero-dependency **Windows 11 system tray app** that remaps your keyboard's physical **Copilot key** (usually next to `Alt Gr` / `Right Alt`) to toggle your favorite AI assistant — desktop app, web AI, or any custom `.exe` / URL.
@@ -52,11 +53,17 @@ An ultra-lightweight, zero-dependency **Windows 11 system tray app** that remaps
 
 ## Quick Install
 
-### Option 1: Download ZIP (Easiest — No Git Needed)
-1. Click **Code → Download ZIP** at the top of this page and extract the folder.
+### Option 1: One-Line PowerShell Install (Fastest)
+Open **PowerShell** (or Windows Terminal) and paste:
+```powershell
+irm https://raw.githubusercontent.com/sputtx/copilot-key-to-ai/main/web-install.ps1 | iex
+```
+
+### Option 2: Download ZIP (No Git or Terminal Needed)
+1. Download **`CopilotKeyToAI-v1.0.0.zip`** from [**Releases**](https://github.com/sputtx/copilot-key-to-ai/releases/latest) (or click **Code → Download ZIP**) and extract the folder.
 2. Double-click **`Install.cmd`**.
 
-### Option 2: PowerShell / Git
+### Option 3: Git Clone
 ```powershell
 git clone https://github.com/sputtx/copilot-key-to-ai.git
 cd copilot-key-to-ai
@@ -71,7 +78,10 @@ Once installed:
 
 ## Uninstall
 
-Double-click **`Uninstall.cmd`** (or run `powershell -ExecutionPolicy Bypass -File .\uninstall.ps1`).  
+Double-click **`Uninstall.cmd`** (also saved inside `%LOCALAPPDATA%\Programs\CopilotKeyToAI\Uninstall.cmd`), or run:
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\CopilotKeyToAI\uninstall.ps1"
+```
 This stops the background tray process, removes the per-user autostart entry, and deletes `%LOCALAPPDATA%\Programs\CopilotKeyToAI`.
 
 ---

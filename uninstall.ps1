@@ -16,6 +16,7 @@ if (Get-ItemProperty -Path $runKey -Name 'CopilotKeyToAI') {
 }
 
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\CopilotKeyToAI'
+Set-Location $env:TEMP
 if (Test-Path $installDir) {
     Remove-Item -Path $installDir -Recurse -Force
     Write-Host "Removed $installDir." -ForegroundColor Green
