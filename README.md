@@ -7,11 +7,15 @@
 
 An ultra-lightweight, zero-dependency **Windows 11 system tray app** that remaps your keyboard's physical **Copilot key** (usually next to `Alt Gr` / `Right Alt`) to toggle your favorite AI assistant — desktop app, web AI, or any custom `.exe` / URL.
 
+<p align="center">
+  <img src="assets/preview.png" width="300" alt="Copilot Key to AI — Windows 11 system tray menu" />
+</p>
+
 ---
 
 ## Highlights
 
-- **Foolproof Windows 11 Flyout Menu:** Lives quietly under the *"Show hidden icons"* (`^`) tray arrow with rounded corners, automatic Dark/Light theme matching, and crisp Per-Monitor High-DPI rendering.
+- **Foolproof Windows 11 Tray Panel:** Opens centered cleanly above the *"Show hidden icons"* (`^`) tray popup with rounded corners, automatic Dark/Light theme matching, crisp Per-Monitor High-DPI rendering, a draggable header bar, and auto-hide taskbar friendly closing (`✕`).
 - **Smart Auto-Detection:**
   - **`Installed apps`** — Automatically lists only the AI desktop apps actually installed on your PC (supports Microsoft Store / MSIX packages, standard `.exe` installers, custom drives like `D:\`, and Scoop).
   - **`Open in browser`** — Any web-capable AI you haven't installed locally works immediately in your default browser — with smart window toggling (focuses or minimizes your active AI browser window instead of spamming duplicate tabs, and **never alters your window size or maximized/snapped state**).
@@ -20,7 +24,7 @@ An ultra-lightweight, zero-dependency **Windows 11 system tray app** that remaps
   - **1st press** (closed, in tray, minimized, or behind other windows) → Opens/restores and brings the AI window cleanly into focus.
   - **2nd press** (already focused) → Either **Closes cleanly to the system tray** (eliminates periodic orange taskbar flashing in Electron apps like Gemini/Claude) or **Minimizes** safely (default for code editors like Antigravity, Cursor, Windsurf, VS Code).
 - **Tiny, Fast & Non-Intrusive:**
-  - Single C# source file compiled locally on your machine using Windows' built-in `.NET Framework` compiler (`csc.exe`) into a **~50 KB** native binary.
+  - Single C# source file compiled locally on your machine using Windows' built-in `.NET Framework` compiler (`csc.exe`) into a **~60 KB** native binary.
   - **0% CPU when idle** (event-driven, zero polling timers), zero external dependencies (no AutoHotkey, no PowerToys, no extra runtime downloads), and **no Administrator privileges required**.
   - Self-heals its keyboard hook automatically when waking from laptop Sleep / Modern Standby.
 
