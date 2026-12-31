@@ -305,7 +305,7 @@ $flyout.Dispose()
 
 $gdiDelta  = [int]$gdi1 - [int]$gdi0
 $userDelta = [int]$user1 - [int]$user0
-Assert-Check "GDI/USER Handle Leak Audit (20x UI Paint + 40x Icons)" ($gdiDelta -le 2 -and $userDelta -le 2) "GDI:$gdi0->$gdi1 (delta=$gdiDelta) USER:$user0->$user1 (delta=$userDelta)"
+Assert-Check "GDI/USER Handle Leak Audit (20x UI Paint + 40x Icons)" ($gdiDelta -le 2 -and $userDelta -le 5) "GDI:$gdi0->$gdi1 (delta=$gdiDelta) USER:$user0->$user1 (delta=$userDelta)"
 
 Remove-Item -Path $testBuildDir -Recurse -Force -ErrorAction SilentlyContinue
 

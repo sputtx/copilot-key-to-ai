@@ -1702,6 +1702,8 @@ namespace CopilotKeyToAI
         private bool _isLight;
         private float _scale = 1f;
         private bool _suppressDeactivate = false;
+        public int LastDeactivateTick = -10000;
+        public Point LastDeactivateCursor = Point.Empty;
 
         // Palette
         private Color _bg;
@@ -1744,6 +1746,8 @@ namespace CopilotKeyToAI
             {
                 if (!_suppressDeactivate)
                 {
+                    LastDeactivateTick = Environment.TickCount;
+                    LastDeactivateCursor = Cursor.Position;
                     Hide();
                 }
             };
@@ -2505,6 +2509,7 @@ namespace CopilotKeyToAI
         private bool _f23Down;
         private int _lastTriggerTick;
         private int _toggleInFlight;
+        private bool _suppressNextTrayMouseUp;
         private Icon _currentIcon;
 
         public TrayAppContext(List<AppPreset> presets, UserSettings settings)
@@ -2517,15 +2522,35 @@ namespace CopilotKeyToAI
 
             _trayIcon = new NotifyIcon();
             _trayIcon.Visible = true;
+            _trayIcon.MouseDown += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)
+                {
+                    if (_flyout.Visible || WasJustDeactivatedAtTrayIcon())
+                    {
+                        _suppressNextTrayMouseUp = true;
+                        if (_flyout.Visible) _flyout.Hide();
+                    }
+                    else
+                    {
+                        _suppressNextTrayMouseUp = false;
+                    }
+                }
+            };
             _trayIcon.MouseUp += delegate(object sender, MouseEventArgs e)
             {
                 if (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)
                 {
+                    if (_suppressNextTrayMouseUp)
+                    {
+                        _suppressNextTrayMouseUp = false;
+                        return;
+                    }
                     if (_flyout.Visible)
                     {
                         _flyout.Hide();
                     }
-                    else
+                    else if (!WasJustDeactivatedAtTrayIcon())
                     {
                         _flyout.ShowAtTray();
                     }
@@ -2581,6 +2606,15 @@ namespace CopilotKeyToAI
             {
                 NativeMethods.PostMessage(_msgWindow.Handle, WM_REFRESH_VISUALS, IntPtr.Zero, IntPtr.Zero);
             }
+        }
+
+        private bool WasJustDeactivatedAtTrayIcon()
+        {
+            int elapsed = unchecked(Environment.TickCount - _flyout.LastDeactivateTick);
+            if (elapsed < 0 || elapsed > 650) return false;
+            Point cur = Cursor.Position;
+            Point prev = _flyout.LastDeactivateCursor;
+            return Math.Abs(cur.X - prev.X) <= 28 && Math.Abs(cur.Y - prev.Y) <= 28;
         }
 
         private void UpdateTrayVisuals()
