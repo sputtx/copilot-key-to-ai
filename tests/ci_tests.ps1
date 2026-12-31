@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Automated build, security, multi-browser, isolated multi-app live window & Companion-popup,
     Uninstall-registry, MSIX manifest, standby-rehook, and GDI/USER handle leak verification suite.
@@ -277,11 +277,20 @@ $noop       = [Action]{}
 $ctor       = $flyoutType.GetConstructors([System.Reflection.BindingFlags]'Public,NonPublic,Instance')[0]
 $flyout     = $ctor.Invoke((Unwrap-Args @($settings2, $presets2, $noop, $noop)))
 $mShow      = $flyoutType.GetMethod("ShowAtTray", [System.Reflection.BindingFlags]'Public,NonPublic,Instance')
+$mDismiss   = $flyoutType.GetMethod("DismissFlyout", [System.Reflection.BindingFlags]'Public,NonPublic,Instance')
 $mIcon      = $iconType.GetMethod("CreateSparkleIcon", $bf)
 
 $mShow.Invoke($flyout, @()) | Out-Null
 $flyout.Refresh()
-$flyout.Hide()
+$mDismiss.Invoke($flyout, @($true, $true)) | Out-Null
+$fgAfterDismiss = [SimWinHelper]::GetForegroundWindow()
+$fgClsSb = New-Object System.Text.StringBuilder 128
+if ($fgAfterDismiss -ne [IntPtr]::Zero) {
+    Add-Type -Name "ClsCheckHelper" -Namespace "Tests" -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder sb, int max);' -ErrorAction SilentlyContinue
+    [void][Tests.ClsCheckHelper]::GetClassName($fgAfterDismiss, $fgClsSb, 128)
+}
+$fgCls = $fgClsSb.ToString()
+Assert-Check "Flyout Dismiss (✕/Esc) Never Activates Taskbar" ($fgAfterDismiss -ne $flyout.Handle -and $fgCls -ne "Shell_TrayWnd" -and $fgCls -ne "TopLevelWindowForOverflowXamlIsland") "FG=$fgAfterDismiss Class=$fgCls"
 
 $curProc = [System.Diagnostics.Process]::GetCurrentProcess()
 $gdi0  = [SimWinHelper]::GetGuiResources($curProc.Handle, 0)
@@ -290,7 +299,7 @@ $user0 = [SimWinHelper]::GetGuiResources($curProc.Handle, 1)
 for ($k = 0; $k -lt 20; $k++) {
     $mShow.Invoke($flyout, @()) | Out-Null
     $flyout.Refresh()
-    $flyout.Hide()
+    $mDismiss.Invoke($flyout, @($true, $true)) | Out-Null
     $ic1 = $mIcon.Invoke($null, @($false, $false))
     $ic2 = $mIcon.Invoke($null, @($true, $true))
     $ic1.Dispose()

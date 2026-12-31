@@ -1701,6 +1701,16 @@ namespace CopilotKeyToAI
         private const int WM_NCLBUTTONDOWN = 0x00A1;
         private const int WM_NCRBUTTONDOWN = 0x00A4;
         private const int WM_DISMISS_FLYOUT = 0x8005;
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+        private const int DWMWA_CLOAKED = 14;
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_HIDEWINDOW = 0x0080;
 
         private readonly List<MenuRow> _rows = new List<MenuRow>();
         private Rectangle _closeHeaderRect;
@@ -1712,6 +1722,7 @@ namespace CopilotKeyToAI
         private bool _isLight;
         private float _scale = 1f;
         private bool _suppressDeactivate = false;
+        private bool _isDismissing = false;
         private int _shownTick = 0;
         private Rectangle _screenBounds = Rectangle.Empty;
         private IntPtr _mouseHookId = IntPtr.Zero;
@@ -1753,7 +1764,7 @@ namespace CopilotKeyToAI
             {
                 if (e.KeyCode == Keys.Escape)
                 {
-                    DismissFlyout();
+                    DismissFlyout(true);
                 }
             };
 
@@ -1761,7 +1772,7 @@ namespace CopilotKeyToAI
             {
                 if (!_suppressDeactivate)
                 {
-                    DismissFlyout();
+                    DismissFlyout(false);
                 }
             };
 
@@ -1799,7 +1810,7 @@ namespace CopilotKeyToAI
             {
                 if (!_suppressDeactivate && Visible)
                 {
-                    Hide();
+                    DismissFlyout(false, false);
                 }
                 return;
             }
@@ -1811,15 +1822,171 @@ namespace CopilotKeyToAI
             _screenBounds = new Rectangle(Left, Top, Width, Height);
         }
 
-        public void DismissFlyout()
+        public void DismissFlyout(bool restoreUnderlyingFocus = false, bool updateCursorSnapshot = true)
         {
-            LastDeactivateTick = Environment.TickCount;
-            LastDeactivateCursor = Cursor.Position;
-            UninstallOutsideClickHook();
-            if (Visible)
+            if (_isDismissing) return;
+            _isDismissing = true;
+            try
             {
-                Hide();
+                if (updateCursorSnapshot)
+                {
+                    LastDeactivateTick = Environment.TickCount;
+                    LastDeactivateCursor = Cursor.Position;
+                }
+                UninstallOutsideClickHook();
+                if (!Visible) return;
+
+                bool prevSuppress = _suppressDeactivate;
+                _suppressDeactivate = true;
+                try
+                {
+                    // When closing from inside the flyout (✕ button, Esc key, or Exit), transfer foreground
+                    // focus directly to the underlying user window (or Desktop Progman if all apps are minimized)
+                    // BEFORE hiding, so Windows never falls back to activating Shell_TrayWnd (which would pop up
+                    // an auto-hidden taskbar).
+                    if (restoreUnderlyingFocus && IsHandleCreated)
+                    {
+                        RestoreUnderlyingWindowFocus();
+                    }
+
+                    // Hide at the Win32 level with SWP_NOACTIVATE so win32k never activates the previous
+                    // foreground window (Shell_TrayWnd / overflow island) even on outside-click races or UIPI.
+                    if (IsHandleCreated)
+                    {
+                        NativeMethods.SetWindowPos(
+                            Handle,
+                            IntPtr.Zero,
+                            0, 0, 0, 0,
+                            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
+                        );
+                    }
+
+                    Hide();
+                }
+                finally
+                {
+                    _suppressDeactivate = prevSuppress;
+                }
             }
+            finally
+            {
+                _isDismissing = false;
+            }
+        }
+
+        private static bool IsShellOrNonUserClass(string cls)
+        {
+            if (string.IsNullOrEmpty(cls)) return true;
+            return string.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cls, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cls, "NotifyIconOverflowWindow", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cls, "TopLevelWindowForOverflowXamlIsland", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cls, "XamlExplorerHostIslandWindow", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cls, "Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cls, "Progman", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cls, "WorkerW", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cls, "IME", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cls, "MSCTFIME UI", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cls, "GDI+ Hook Window Class", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static IntPtr FindUnderlyingWindowToFocus(uint selfPid)
+        {
+            IntPtr found = IntPtr.Zero;
+            NativeMethods.EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                if (!NativeMethods.IsWindowVisible(hWnd) || NativeMethods.IsIconic(hWnd) || !NativeMethods.IsWindowEnabled(hWnd))
+                {
+                    return true;
+                }
+
+                uint pid;
+                NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
+                if (pid == selfPid) return true;
+
+                int cloaked = 0;
+                if (NativeMethods.DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && cloaked != 0)
+                {
+                    return true;
+                }
+
+                int exStyle = NativeMethods.GetWindowLong(hWnd, GWL_EXSTYLE);
+                if ((exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) != 0)
+                {
+                    return true;
+                }
+
+                if (NativeMethods.GetWindowTextLength(hWnd) <= 0)
+                {
+                    return true;
+                }
+
+                StringBuilder clsSb = new StringBuilder(128);
+                NativeMethods.GetClassName(hWnd, clsSb, clsSb.Capacity);
+                if (IsShellOrNonUserClass(clsSb.ToString()))
+                {
+                    return true;
+                }
+
+                NativeMethods.RECT r;
+                if (NativeMethods.GetWindowRect(hWnd, out r))
+                {
+                    if ((r.Right - r.Left) < 80 || (r.Bottom - r.Top) < 60)
+                    {
+                        return true;
+                    }
+                }
+
+                found = hWnd;
+                return false;
+            }, IntPtr.Zero);
+
+            if (found != IntPtr.Zero) return found;
+            return NativeMethods.GetShellWindow();
+        }
+
+        private void RestoreUnderlyingWindowFocus()
+        {
+            try
+            {
+                if (Capture) Capture = false;
+
+                uint selfPid;
+                NativeMethods.GetWindowThreadProcessId(Handle, out selfPid);
+                IntPtr target = FindUnderlyingWindowToFocus(selfPid);
+                if (target == IntPtr.Zero || target == Handle) return;
+
+                // Strictly transfer foreground focus without calling ShowWindow or altering window size/snap/Z-order.
+                if (!NativeMethods.SetForegroundWindow(target) || NativeMethods.GetForegroundWindow() == Handle)
+                {
+                    uint curThread = NativeMethods.GetCurrentThreadId();
+                    uint dummyPid;
+                    uint targetThread = NativeMethods.GetWindowThreadProcessId(target, out dummyPid);
+                    bool attached = false;
+                    try
+                    {
+                        if (targetThread != 0 && targetThread != curThread)
+                        {
+                            attached = NativeMethods.AttachThreadInput(curThread, targetThread, true);
+                        }
+                        NativeMethods.SetForegroundWindow(target);
+                    }
+                    finally
+                    {
+                        if (attached) NativeMethods.AttachThreadInput(curThread, targetThread, false);
+                    }
+                }
+
+                if (NativeMethods.GetForegroundWindow() == Handle)
+                {
+                    IntPtr shell = NativeMethods.GetShellWindow();
+                    if (shell != IntPtr.Zero && shell != target)
+                    {
+                        NativeMethods.SetForegroundWindow(shell);
+                    }
+                }
+            }
+            catch { }
         }
 
         private void InstallOutsideClickHook()
@@ -2315,7 +2482,7 @@ namespace CopilotKeyToAI
 
             if (_closeHeaderRect.Contains(e.Location))
             {
-                DismissFlyout();
+                DismissFlyout(true);
                 return;
             }
 
@@ -2331,7 +2498,7 @@ namespace CopilotKeyToAI
 
             if (_exitRect.Contains(e.Location))
             {
-                Hide();
+                DismissFlyout(true);
                 _onExit();
                 return;
             }
@@ -2970,6 +3137,20 @@ namespace CopilotKeyToAI
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetShellWindow();
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindowEnabled(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
         [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
