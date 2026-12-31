@@ -276,13 +276,58 @@ $settings2  = $settingsType.GetMethod("Load", $bf).Invoke($null, (Unwrap-Args @(
 $noop       = [Action]{}
 $ctor       = $flyoutType.GetConstructors([System.Reflection.BindingFlags]'Public,NonPublic,Instance')[0]
 $flyout     = $ctor.Invoke((Unwrap-Args @($settings2, $presets2, $noop, $noop)))
-$mShow      = $flyoutType.GetMethod("ShowAtTray", [System.Reflection.BindingFlags]'Public,NonPublic,Instance')
+$mShow      = $flyoutType.GetMethod("ShowAtTray", [System.Reflection.BindingFlags]'Public,NonPublic,Instance', $null, [Type[]]@(), $null)
+$mCompute   = $flyoutType.GetMethod("ComputeAnchoredLocation", [System.Reflection.BindingFlags]'Public,NonPublic,Instance')
 $mDismiss   = $flyoutType.GetMethod("DismissFlyout", [System.Reflection.BindingFlags]'Public,NonPublic,Instance')
 $mIcon      = $iconType.GetMethod("CreateSparkleIcon", $bf)
+$snapType   = $asm.GetType("CopilotKeyToAI.TrayPlacementSnapshot")
 
 $mShow.Invoke($flyout, @()) | Out-Null
 $flyout.Refresh()
-$mDismiss.Invoke($flyout, @($true, $true)) | Out-Null
+
+# Verify centered & symmetric-gap placement above "Show hidden icons" overflow box (independent of cursor position!)
+$scrBounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$simOvRect = New-Object System.Drawing.Rectangle ($scrBounds.Right - 420), ($scrBounds.Bottom - 203), 260, 143
+$simTbRect = New-Object System.Drawing.Rectangle 0, ($scrBounds.Bottom - 60), $scrBounds.Width, 60
+
+$snapA = [Activator]::CreateInstance($snapType)
+$snapType.GetField("HasOverflow").SetValue($snapA, $true)
+$snapType.GetField("IsXamlIsland").SetValue($snapA, $true)
+$snapType.GetField("OverflowRect").SetValue($snapA, $simOvRect)
+$snapType.GetField("HasTaskbar").SetValue($snapA, $true)
+$snapType.GetField("TaskbarRect").SetValue($snapA, $simTbRect)
+$snapType.GetField("ClickPoint").SetValue($snapA, (New-Object System.Drawing.Point 100, 100))
+
+$snapB = [Activator]::CreateInstance($snapType)
+$snapType.GetField("HasOverflow").SetValue($snapB, $true)
+$snapType.GetField("IsXamlIsland").SetValue($snapB, $true)
+$snapType.GetField("OverflowRect").SetValue($snapB, $simOvRect)
+$snapType.GetField("HasTaskbar").SetValue($snapB, $true)
+$snapType.GetField("TaskbarRect").SetValue($snapB, $simTbRect)
+$snapType.GetField("ClickPoint").SetValue($snapB, (New-Object System.Drawing.Point 1900, 1500))
+
+$posA = $mCompute.Invoke($flyout, (Unwrap-Args @($snapA)))
+$posB = $mCompute.Invoke($flyout, (Unwrap-Args @($snapB)))
+$expectedX = [int]($simOvRect.Left + [int](($simOvRect.Width - $flyout.Width) / 2))
+$expectedY = [int]($simOvRect.Top - $flyout.Height)
+Assert-Check "Overflow Placement: Cursor-independent & centered with matching gap" ($posA -eq $posB -and $posA.X -eq $expectedX -and $posA.Y -eq $expectedY) "PosA=$posA PosB=$posB Expected=($expectedX,$expectedY)"
+
+# Verify header drag rect & close rect geometry + non-dismissal on outside focus loss
+$dragRect  = $flyoutType.GetField("_headerDragRect", [System.Reflection.BindingFlags]'NonPublic,Instance').GetValue($flyout)
+$closeRect = $flyoutType.GetField("_closeHeaderRect", [System.Reflection.BindingFlags]'NonPublic,Instance').GetValue($flyout)
+Assert-Check "Header Drag Area & Close Button Hitboxes Valid" ($dragRect.Width -eq $flyout.Width -and $dragRect.Height -gt 30 -and $closeRect.Width -gt 16) "Drag=$dragRect Close=$closeRect"
+
+$dummyOther = New-Object System.Windows.Forms.Form
+$dummyOther.Size = New-Object System.Drawing.Size(120, 80)
+$dummyOther.Show()
+$dummyOther.Activate()
+[System.Windows.Forms.Application]::DoEvents()
+$stayedVisibleOnOutsideFocus = $flyout.Visible
+$dummyOther.Close()
+$dummyOther.Dispose()
+Assert-Check "Persistent Window: Does NOT disappear on outside click / focus loss" $stayedVisibleOnOutsideFocus "Visible=$stayedVisibleOnOutsideFocus"
+
+$mDismiss.Invoke($flyout, @($true)) | Out-Null
 $fgAfterDismiss = [SimWinHelper]::GetForegroundWindow()
 $fgClsSb = New-Object System.Text.StringBuilder 128
 if ($fgAfterDismiss -ne [IntPtr]::Zero) {
@@ -290,7 +335,7 @@ if ($fgAfterDismiss -ne [IntPtr]::Zero) {
     [void][Tests.ClsCheckHelper]::GetClassName($fgAfterDismiss, $fgClsSb, 128)
 }
 $fgCls = $fgClsSb.ToString()
-Assert-Check "Flyout Dismiss (✕/Esc) Never Activates Taskbar" ($fgAfterDismiss -ne $flyout.Handle -and $fgCls -ne "Shell_TrayWnd" -and $fgCls -ne "TopLevelWindowForOverflowXamlIsland") "FG=$fgAfterDismiss Class=$fgCls"
+Assert-Check "Flyout Dismiss (✕) Hides Window & Never Activates Taskbar" (-not $flyout.Visible -and $fgAfterDismiss -ne $flyout.Handle -and $fgCls -ne "Shell_TrayWnd" -and $fgCls -ne "TopLevelWindowForOverflowXamlIsland") "Visible=$($flyout.Visible) FG=$fgAfterDismiss Class=$fgCls"
 
 $curProc = [System.Diagnostics.Process]::GetCurrentProcess()
 $gdi0  = [SimWinHelper]::GetGuiResources($curProc.Handle, 0)
@@ -299,7 +344,7 @@ $user0 = [SimWinHelper]::GetGuiResources($curProc.Handle, 1)
 for ($k = 0; $k -lt 20; $k++) {
     $mShow.Invoke($flyout, @()) | Out-Null
     $flyout.Refresh()
-    $mDismiss.Invoke($flyout, @($true, $true)) | Out-Null
+    $mDismiss.Invoke($flyout, @($true)) | Out-Null
     $ic1 = $mIcon.Invoke($null, @($false, $false))
     $ic2 = $mIcon.Invoke($null, @($true, $true))
     $ic1.Dispose()

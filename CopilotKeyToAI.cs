@@ -1674,6 +1674,92 @@ namespace CopilotKeyToAI
         }
     }
 
+    internal sealed class TrayPlacementSnapshot
+    {
+        public bool HasOverflow;
+        public bool IsXamlIsland;
+        public Rectangle OverflowRect;
+        public bool HasTaskbar;
+        public Rectangle TaskbarRect;
+        public Point ClickPoint;
+
+        public static TrayPlacementSnapshot Capture(bool requireVisibleOverflow)
+        {
+            TrayPlacementSnapshot snap = new TrayPlacementSnapshot();
+            snap.ClickPoint = Cursor.Position;
+
+            IntPtr ovHwnd = IntPtr.Zero;
+            bool isXaml = false;
+            NativeMethods.RECT ovR = new NativeMethods.RECT();
+
+            NativeMethods.EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                if (requireVisibleOverflow && !NativeMethods.IsWindowVisible(hWnd))
+                {
+                    return true;
+                }
+                StringBuilder sb = new StringBuilder(128);
+                NativeMethods.GetClassName(hWnd, sb, sb.Capacity);
+                string cls = sb.ToString();
+                bool xamlMatch = string.Equals(cls, "TopLevelWindowForOverflowXamlIsland", StringComparison.OrdinalIgnoreCase);
+                bool legacyMatch = !xamlMatch && string.Equals(cls, "NotifyIconOverflowWindow", StringComparison.OrdinalIgnoreCase);
+                if (!xamlMatch && !legacyMatch) return true;
+
+                NativeMethods.RECT r;
+                if (NativeMethods.GetWindowRect(hWnd, out r) && (r.Right - r.Left) > 40 && (r.Bottom - r.Top) > 30)
+                {
+                    ovHwnd = hWnd;
+                    ovR = r;
+                    isXaml = xamlMatch;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            if (ovHwnd != IntPtr.Zero)
+            {
+                snap.HasOverflow = true;
+                snap.IsXamlIsland = isXaml;
+                snap.OverflowRect = new Rectangle(ovR.Left, ovR.Top, ovR.Right - ovR.Left, ovR.Bottom - ovR.Top);
+            }
+
+            Point refPt = snap.HasOverflow
+                ? new Point(snap.OverflowRect.Left + snap.OverflowRect.Width / 2, snap.OverflowRect.Top + snap.OverflowRect.Height / 2)
+                : snap.ClickPoint;
+            IntPtr targetMon = NativeMethods.MonitorFromPoint(new NativeMethods.POINT { X = refPt.X, Y = refPt.Y }, 2);
+
+            NativeMethods.EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                StringBuilder sb = new StringBuilder(64);
+                NativeMethods.GetClassName(hWnd, sb, sb.Capacity);
+                string cls = sb.ToString();
+                if (!string.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(cls, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                NativeMethods.RECT r;
+                if (!NativeMethods.GetWindowRect(hWnd, out r)) return true;
+                int w = r.Right - r.Left;
+                int h = r.Bottom - r.Top;
+                if (w <= 0 || h <= 0) return true;
+
+                NativeMethods.POINT mid = new NativeMethods.POINT { X = r.Left + w / 2, Y = r.Top + h / 2 };
+                IntPtr mon = NativeMethods.MonitorFromPoint(mid, 2);
+                if (mon == targetMon || !snap.HasTaskbar)
+                {
+                    snap.HasTaskbar = true;
+                    snap.TaskbarRect = new Rectangle(r.Left, r.Top, w, h);
+                    if (mon == targetMon) return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            return snap;
+        }
+    }
+
     internal sealed class TrayFlyoutForm : Form
     {
         private enum RowKind { Header, Section, AppRadio, CustomRadio, ModeRadio, Checkbox, Separator, FooterButtons }
@@ -1694,13 +1780,6 @@ namespace CopilotKeyToAI
         private readonly Action _onChanged;
         private readonly Action _onExit;
 
-        private const int WH_MOUSE_LL = 14;
-        private const int WM_LBUTTONDOWN = 0x0201;
-        private const int WM_RBUTTONDOWN = 0x0204;
-        private const int WM_MBUTTONDOWN = 0x0207;
-        private const int WM_NCLBUTTONDOWN = 0x00A1;
-        private const int WM_NCRBUTTONDOWN = 0x00A4;
-        private const int WM_DISMISS_FLYOUT = 0x8005;
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TRANSPARENT = 0x00000020;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -1713,6 +1792,7 @@ namespace CopilotKeyToAI
         private const uint SWP_HIDEWINDOW = 0x0080;
 
         private readonly List<MenuRow> _rows = new List<MenuRow>();
+        private Rectangle _headerDragRect;
         private Rectangle _closeHeaderRect;
         private Rectangle _pauseRect;
         private Rectangle _exitRect;
@@ -1721,14 +1801,11 @@ namespace CopilotKeyToAI
         private int _hoverFooter = 0; // 0 = none, 1 = pause, 2 = exit
         private bool _isLight;
         private float _scale = 1f;
-        private bool _suppressDeactivate = false;
         private bool _isDismissing = false;
-        private int _shownTick = 0;
-        private Rectangle _screenBounds = Rectangle.Empty;
-        private IntPtr _mouseHookId = IntPtr.Zero;
-        private readonly NativeMethods.LowLevelMouseProc _mouseHookProc;
-        public int LastDeactivateTick = -10000;
-        public Point LastDeactivateCursor = Point.Empty;
+        private bool _isDragging = false;
+        private bool _pressedCloseHeader = false;
+        private Point _dragStartCursor = Point.Empty;
+        private Point _dragStartLocation = Point.Empty;
 
         // Palette
         private Color _bg;
@@ -1758,35 +1835,8 @@ namespace CopilotKeyToAI
             KeyPreview = true;
 
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
-            _mouseHookProc = MouseHookCallback;
 
-            KeyDown += delegate(object sender, KeyEventArgs e)
-            {
-                if (e.KeyCode == Keys.Escape)
-                {
-                    DismissFlyout(true);
-                }
-            };
-
-            Deactivate += delegate
-            {
-                if (!_suppressDeactivate)
-                {
-                    DismissFlyout(false);
-                }
-            };
-
-            VisibleChanged += delegate
-            {
-                if (!Visible)
-                {
-                    UninstallOutsideClickHook();
-                }
-            };
-
-            LocationChanged += delegate { UpdateCachedScreenBounds(); };
-            SizeChanged += delegate { UpdateCachedScreenBounds(); };
-
+            MouseDown += OnMouseDownHandler;
             MouseMove += OnMouseMoveHandler;
             MouseLeave += delegate
             {
@@ -1798,75 +1848,37 @@ namespace CopilotKeyToAI
             MouseUp += OnMouseUpHandler;
         }
 
-        protected override void Dispose(bool disposing)
-        {
-            UninstallOutsideClickHook();
-            base.Dispose(disposing);
-        }
-
-        protected override void WndProc(ref Message m)
-        {
-            if (m.Msg == WM_DISMISS_FLYOUT)
-            {
-                if (!_suppressDeactivate && Visible)
-                {
-                    DismissFlyout(false, false);
-                }
-                return;
-            }
-            base.WndProc(ref m);
-        }
-
-        private void UpdateCachedScreenBounds()
-        {
-            _screenBounds = new Rectangle(Left, Top, Width, Height);
-        }
-
-        public void DismissFlyout(bool restoreUnderlyingFocus = false, bool updateCursorSnapshot = true)
+        public void DismissFlyout(bool restoreUnderlyingFocus = true)
         {
             if (_isDismissing) return;
             _isDismissing = true;
             try
             {
-                if (updateCursorSnapshot)
-                {
-                    LastDeactivateTick = Environment.TickCount;
-                    LastDeactivateCursor = Cursor.Position;
-                }
-                UninstallOutsideClickHook();
+                _isDragging = false;
+                _pressedCloseHeader = false;
                 if (!Visible) return;
 
-                bool prevSuppress = _suppressDeactivate;
-                _suppressDeactivate = true;
-                try
+                // When closing via the top-right ✕ button (or Exit), transfer foreground focus directly to the
+                // underlying user window (or Desktop Progman if all apps are minimized) BEFORE hiding, so Windows
+                // never falls back to activating Shell_TrayWnd (which would pop up an auto-hidden taskbar).
+                if (restoreUnderlyingFocus && IsHandleCreated)
                 {
-                    // When closing from inside the flyout (✕ button, Esc key, or Exit), transfer foreground
-                    // focus directly to the underlying user window (or Desktop Progman if all apps are minimized)
-                    // BEFORE hiding, so Windows never falls back to activating Shell_TrayWnd (which would pop up
-                    // an auto-hidden taskbar).
-                    if (restoreUnderlyingFocus && IsHandleCreated)
-                    {
-                        RestoreUnderlyingWindowFocus();
-                    }
-
-                    // Hide at the Win32 level with SWP_NOACTIVATE so win32k never activates the previous
-                    // foreground window (Shell_TrayWnd / overflow island) even on outside-click races or UIPI.
-                    if (IsHandleCreated)
-                    {
-                        NativeMethods.SetWindowPos(
-                            Handle,
-                            IntPtr.Zero,
-                            0, 0, 0, 0,
-                            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
-                        );
-                    }
-
-                    Hide();
+                    RestoreUnderlyingWindowFocus();
                 }
-                finally
+
+                // Hide at the Win32 level with SWP_NOACTIVATE so win32k never activates the previous
+                // foreground window (Shell_TrayWnd / overflow island).
+                if (IsHandleCreated)
                 {
-                    _suppressDeactivate = prevSuppress;
+                    NativeMethods.SetWindowPos(
+                        Handle,
+                        IntPtr.Zero,
+                        0, 0, 0, 0,
+                        SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
+                    );
                 }
+
+                Hide();
             }
             finally
             {
@@ -1989,55 +2001,6 @@ namespace CopilotKeyToAI
             catch { }
         }
 
-        private void InstallOutsideClickHook()
-        {
-            if (_mouseHookId != IntPtr.Zero) return;
-            try
-            {
-                using (Process curProcess = Process.GetCurrentProcess())
-                using (ProcessModule curModule = curProcess.MainModule)
-                {
-                    _mouseHookId = NativeMethods.SetWindowsHookExMouse(WH_MOUSE_LL, _mouseHookProc, NativeMethods.GetModuleHandle(curModule.ModuleName), 0);
-                }
-            }
-            catch { }
-        }
-
-        private void UninstallOutsideClickHook()
-        {
-            if (_mouseHookId != IntPtr.Zero)
-            {
-                try { NativeMethods.UnhookWindowsHookEx(_mouseHookId); } catch { }
-                _mouseHookId = IntPtr.Zero;
-            }
-        }
-
-        private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
-        {
-            if (nCode >= 0 && !_suppressDeactivate)
-            {
-                int msg = wParam.ToInt32();
-                if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN ||
-                    msg == WM_NCLBUTTONDOWN || msg == WM_NCRBUTTONDOWN)
-                {
-                    if (unchecked(Environment.TickCount - _shownTick) > 100)
-                    {
-                        NativeMethods.MSLLHOOKSTRUCT ms = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(lParam);
-                        if (!_screenBounds.Contains(ms.pt.X, ms.pt.Y))
-                        {
-                            LastDeactivateTick = Environment.TickCount;
-                            LastDeactivateCursor = new Point(ms.pt.X, ms.pt.Y);
-                            if (IsHandleCreated)
-                            {
-                                NativeMethods.PostMessage(Handle, WM_DISMISS_FLYOUT, IntPtr.Zero, IntPtr.Zero);
-                            }
-                        }
-                    }
-                }
-            }
-            return NativeMethods.CallNextHookEx(_mouseHookId, nCode, wParam, lParam);
-        }
-
         protected override CreateParams CreateParams
         {
             get
@@ -2125,7 +2088,13 @@ namespace CopilotKeyToAI
 
         private void RebuildLayout()
         {
-            _scale = GetMonitorScaleAtPoint(Cursor.Position, this);
+            Point scalePt = Visible ? new Point(Left + Width / 2, Top + Height / 2) : Cursor.Position;
+            RebuildLayout(scalePt);
+        }
+
+        private void RebuildLayout(Point scaleRefPoint)
+        {
+            _scale = GetMonitorScaleAtPoint(scaleRefPoint, this);
             RefreshTheme();
 
             _rows.Clear();
@@ -2134,10 +2103,11 @@ namespace CopilotKeyToAI
             int innerW = width - padX * 2;
             int y = S(8);
 
-            // Header + subtle top-right close menu button
+            // Header (draggable area) + subtle top-right close button
             Rectangle headerBounds = new Rectangle(padX, y, innerW, S(30));
             int closeSz = S(22);
             _closeHeaderRect = new Rectangle(headerBounds.Right - closeSz - S(2), y + (headerBounds.Height - closeSz) / 2, closeSz, closeSz);
+            _headerDragRect = new Rectangle(0, 0, width, y + S(32) + S(5));
             _rows.Add(new MenuRow
             {
                 Kind = RowKind.Header,
@@ -2350,66 +2320,143 @@ namespace CopilotKeyToAI
 
         private void OpenCustomDialog()
         {
-            _suppressDeactivate = true;
-            try
+            using (CustomTargetDialog dlg = new CustomTargetDialog(_settings.CustomTarget))
             {
-                using (CustomTargetDialog dlg = new CustomTargetDialog(_settings.CustomTarget))
+                if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedTarget))
                 {
-                    if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedTarget))
-                    {
-                        _settings.CustomTarget = dlg.SelectedTarget;
-                        _settings.SelectedId = "custom";
-                        _settings.Mode = SecondPressMode.Minimize;
-                        _settings.Save();
-                        _onChanged();
-                    }
+                    _settings.CustomTarget = dlg.SelectedTarget;
+                    _settings.SelectedId = "custom";
+                    _settings.Mode = SecondPressMode.Minimize;
+                    _settings.Save();
+                    _onChanged();
                 }
-            }
-            finally
-            {
-                _suppressDeactivate = false;
             }
             RebuildLayout();
             Invalidate();
             Activate();
         }
 
-        public void ShowAtTray()
+        internal Point ComputeAnchoredLocation(TrayPlacementSnapshot snap)
         {
-            RebuildLayout();
-
-            Point cursor = Cursor.Position;
-            Screen scr = Screen.FromPoint(cursor);
-            Rectangle wa = scr.WorkingArea;
+            Point refPt = snap.HasOverflow
+                ? new Point(snap.OverflowRect.Left + snap.OverflowRect.Width / 2, snap.OverflowRect.Top + snap.OverflowRect.Height / 2)
+                : snap.ClickPoint;
+            Screen scr = Screen.FromPoint(refPt);
             Rectangle bounds = scr.Bounds;
 
-            int x = cursor.X - Width / 2;
-            int y = wa.Bottom - Height - S(10);
+            bool hasTb = snap.HasTaskbar && snap.TaskbarRect.Width > 0 && snap.TaskbarRect.Height > 0;
+            bool horizontalTb = !hasTb || snap.TaskbarRect.Width >= snap.TaskbarRect.Height;
+            bool topTb = hasTb && horizontalTb && (snap.TaskbarRect.Top + snap.TaskbarRect.Height / 2) < (bounds.Top + bounds.Height / 2);
+            bool leftTb = hasTb && !horizontalTb && (snap.TaskbarRect.Left + snap.TaskbarRect.Width / 2) < (bounds.Left + bounds.Width / 2);
+            bool rightTb = hasTb && !horizontalTb && !leftTb;
 
-            // When the taskbar is set to auto-hide, WorkingArea equals full Screen.Bounds, so anchor above cursor.Y
-            if (cursor.Y > bounds.Top + (bounds.Height * 2) / 3)
+            int tbH = hasTb ? snap.TaskbarRect.Height : S(48);
+            int tbW = hasTb ? snap.TaskbarRect.Width : S(48);
+            int unhiddenTbTop = Math.Min(hasTb ? snap.TaskbarRect.Top : (bounds.Bottom - tbH), bounds.Bottom - tbH);
+            int unhiddenTbBottom = Math.Max(hasTb ? snap.TaskbarRect.Bottom : (bounds.Top + tbH), bounds.Top + tbH);
+            int unhiddenTbLeft = Math.Min(hasTb ? snap.TaskbarRect.Left : (bounds.Right - tbW), bounds.Right - tbW);
+            int unhiddenTbRight = Math.Max(hasTb ? snap.TaskbarRect.Right : (bounds.Left + tbW), bounds.Left + tbW);
+
+            int x;
+            int y;
+
+            if (snap.HasOverflow)
             {
-                y = Math.Min(y, cursor.Y - Height - S(12));
+                Rectangle ov = snap.OverflowRect;
+                if (topTb)
+                {
+                    int extGap = Math.Max(0, ov.Top - unhiddenTbBottom);
+                    if (!snap.IsXamlIsland && extGap == 0) extGap = S(12);
+                    x = ov.Left + (ov.Width - Width) / 2;
+                    y = ov.Bottom + extGap;
+                }
+                else if (leftTb)
+                {
+                    int extGap = Math.Max(0, ov.Left - unhiddenTbRight);
+                    if (!snap.IsXamlIsland && extGap == 0) extGap = S(12);
+                    x = ov.Right + extGap;
+                    y = ov.Top + (ov.Height - Height) / 2;
+                }
+                else if (rightTb)
+                {
+                    int extGap = Math.Max(0, unhiddenTbLeft - ov.Right);
+                    if (!snap.IsXamlIsland && extGap == 0) extGap = S(12);
+                    x = ov.Left - extGap - Width;
+                    y = ov.Top + (ov.Height - Height) / 2;
+                }
+                else
+                {
+                    // Bottom taskbar (normal or auto-hide):
+                    // Windows 11 TopLevelWindowForOverflowXamlIsland includes a symmetric internal XAML margin (~12 DIPs)
+                    // on all 4 sides of ov, with ov.Bottom == unhiddenTbTop (extGap == 0).
+                    // Placing our bottom edge at ov.Top - extGap makes the visual distance above the "Show hidden icons"
+                    // box identical to the visual distance between the "Show hidden icons" box and the taskbar,
+                    // and centers horizontally over the "Show hidden icons" box independent of cursor position.
+                    int extGap = Math.Max(0, unhiddenTbTop - ov.Bottom);
+                    if (!snap.IsXamlIsland && extGap == 0) extGap = S(12);
+                    x = ov.Left + (ov.Width - Width) / 2;
+                    y = ov.Top - extGap - Height;
+                }
             }
-            else if (cursor.Y < bounds.Top + bounds.Height / 3)
+            else
             {
-                y = Math.Max(wa.Top + S(10), cursor.Y + S(12));
+                int fixedGap = S(12);
+                if (topTb)
+                {
+                    x = snap.ClickPoint.X - Width / 2;
+                    y = unhiddenTbBottom + fixedGap;
+                }
+                else if (leftTb)
+                {
+                    x = unhiddenTbRight + fixedGap;
+                    y = snap.ClickPoint.Y - Height / 2;
+                }
+                else if (rightTb)
+                {
+                    x = unhiddenTbLeft - fixedGap - Width;
+                    y = snap.ClickPoint.Y - Height / 2;
+                }
+                else
+                {
+                    x = snap.ClickPoint.X - Width / 2;
+                    y = unhiddenTbTop - fixedGap - Height;
+                }
             }
 
-            if (x + Width > wa.Right - S(10)) x = wa.Right - Width - S(10);
-            if (x < wa.Left + S(10)) x = wa.Left + S(10);
-            if (y < wa.Top + S(10)) y = wa.Top + S(10);
+            int edgePad = S(8);
+            if (x + Width > bounds.Right - edgePad) x = bounds.Right - Width - edgePad;
+            if (x < bounds.Left + edgePad) x = bounds.Left + edgePad;
+            if (y + Height > bounds.Bottom - edgePad) y = bounds.Bottom - Height - edgePad;
+            if (y < bounds.Top + edgePad) y = bounds.Top + edgePad;
 
-            Location = new Point(x, y);
-            UpdateCachedScreenBounds();
+            return new Point(x, y);
+        }
+
+        public void ShowAtTray()
+        {
+            ShowAtTray(TrayPlacementSnapshot.Capture(false));
+        }
+
+        public void ShowAtTray(TrayPlacementSnapshot snap)
+        {
+            if (snap == null) snap = TrayPlacementSnapshot.Capture(false);
+            Point refPt = snap.HasOverflow
+                ? new Point(snap.OverflowRect.Left + snap.OverflowRect.Width / 2, snap.OverflowRect.Top + snap.OverflowRect.Height / 2)
+                : snap.ClickPoint;
+
+            RebuildLayout(refPt);
+            Location = ComputeAnchoredLocation(snap);
+            _isDragging = false;
+            _pressedCloseHeader = false;
             _hoverRowIndex = -1;
             _hoverHeaderClose = false;
             _hoverFooter = 0;
-            _shownTick = Environment.TickCount;
 
-            Show();
+            if (!Visible)
+            {
+                Show();
+            }
             ForceActivateFlyout();
-            InstallOutsideClickHook();
             Invalidate();
         }
 
@@ -2436,8 +2483,48 @@ namespace CopilotKeyToAI
             }
         }
 
+        private void OnMouseDownHandler(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+
+            if (_closeHeaderRect.Contains(e.Location))
+            {
+                _pressedCloseHeader = true;
+                _isDragging = false;
+                return;
+            }
+
+            _pressedCloseHeader = false;
+            if (_headerDragRect.Contains(e.Location))
+            {
+                _isDragging = true;
+                _dragStartCursor = Cursor.Position;
+                _dragStartLocation = Location;
+                Capture = true;
+            }
+        }
+
         private void OnMouseMoveHandler(object sender, MouseEventArgs e)
         {
+            if (_isDragging)
+            {
+                if ((Control.MouseButtons & MouseButtons.Left) == 0)
+                {
+                    _isDragging = false;
+                    if (Capture) Capture = false;
+                    return;
+                }
+
+                Point cur = Cursor.Position;
+                int nx = _dragStartLocation.X + (cur.X - _dragStartCursor.X);
+                int ny = _dragStartLocation.Y + (cur.Y - _dragStartCursor.Y);
+                if (nx != Left || ny != Top)
+                {
+                    Location = new Point(nx, ny);
+                }
+                return;
+            }
+
             int newRow = -1;
             int newFooter = 0;
             bool newHeaderClose = _closeHeaderRect.Contains(e.Location);
@@ -2480,9 +2567,25 @@ namespace CopilotKeyToAI
         {
             if (e.Button != MouseButtons.Left) return;
 
-            if (_closeHeaderRect.Contains(e.Location))
+            if (_isDragging)
             {
-                DismissFlyout(true);
+                _isDragging = false;
+                if (Capture) Capture = false;
+                return;
+            }
+
+            if (_pressedCloseHeader)
+            {
+                _pressedCloseHeader = false;
+                if (_closeHeaderRect.Contains(e.Location))
+                {
+                    DismissFlyout(true);
+                }
+                return;
+            }
+
+            if (_closeHeaderRect.Contains(e.Location) || _headerDragRect.Contains(e.Location))
+            {
                 return;
             }
 
@@ -2839,7 +2942,7 @@ namespace CopilotKeyToAI
         private bool _f23Down;
         private int _lastTriggerTick;
         private int _toggleInFlight;
-        private bool _suppressNextTrayMouseUp;
+        private TrayPlacementSnapshot _pendingPlacement;
         private Icon _currentIcon;
 
         public TrayAppContext(List<AppPreset> presets, UserSettings settings)
@@ -2856,34 +2959,24 @@ namespace CopilotKeyToAI
             {
                 if (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)
                 {
-                    if (_flyout.Visible || WasJustDeactivatedAtTrayIcon())
-                    {
-                        _suppressNextTrayMouseUp = true;
-                        if (_flyout.Visible) _flyout.DismissFlyout();
-                    }
-                    else
-                    {
-                        _suppressNextTrayMouseUp = false;
-                    }
+                    _pendingPlacement = TrayPlacementSnapshot.Capture(true);
                 }
             };
             _trayIcon.MouseUp += delegate(object sender, MouseEventArgs e)
             {
                 if (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)
                 {
-                    if (_suppressNextTrayMouseUp)
+                    TrayPlacementSnapshot snap = _pendingPlacement ?? TrayPlacementSnapshot.Capture(true);
+                    _pendingPlacement = null;
+                    if (!snap.HasOverflow)
                     {
-                        _suppressNextTrayMouseUp = false;
-                        return;
+                        TrayPlacementSnapshot cached = TrayPlacementSnapshot.Capture(false);
+                        if (cached.HasOverflow && cached.OverflowRect.Contains(snap.ClickPoint))
+                        {
+                            snap = cached;
+                        }
                     }
-                    if (_flyout.Visible)
-                    {
-                        _flyout.DismissFlyout();
-                    }
-                    else if (!WasJustDeactivatedAtTrayIcon())
-                    {
-                        _flyout.ShowAtTray();
-                    }
+                    _flyout.ShowAtTray(snap);
                 }
             };
 
@@ -2936,15 +3029,6 @@ namespace CopilotKeyToAI
             {
                 NativeMethods.PostMessage(_msgWindow.Handle, WM_REFRESH_VISUALS, IntPtr.Zero, IntPtr.Zero);
             }
-        }
-
-        private bool WasJustDeactivatedAtTrayIcon()
-        {
-            int elapsed = unchecked(Environment.TickCount - _flyout.LastDeactivateTick);
-            if (elapsed < 0 || elapsed > 650) return false;
-            Point cur = Cursor.Position;
-            Point prev = _flyout.LastDeactivateCursor;
-            return Math.Abs(cur.X - prev.X) <= 28 && Math.Abs(cur.Y - prev.Y) <= 28;
         }
 
         private void UpdateTrayVisuals()
@@ -3106,22 +3190,8 @@ namespace CopilotKeyToAI
             public IntPtr dwExtraInfo;
         }
 
-        [StructLayout(LayoutKind.Sequential)]
-        public struct MSLLHOOKSTRUCT
-        {
-            public POINT pt;
-            public uint mouseData;
-            public uint flags;
-            public uint time;
-            public IntPtr dwExtraInfo;
-        }
-
         public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
-        public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-
-        [DllImport("user32.dll", EntryPoint = "SetWindowsHookEx", CharSet = CharSet.Auto, SetLastError = true)]
-        public static extern IntPtr SetWindowsHookExMouse(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
