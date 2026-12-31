@@ -1694,14 +1694,28 @@ namespace CopilotKeyToAI
         private readonly Action _onChanged;
         private readonly Action _onExit;
 
+        private const int WH_MOUSE_LL = 14;
+        private const int WM_LBUTTONDOWN = 0x0201;
+        private const int WM_RBUTTONDOWN = 0x0204;
+        private const int WM_MBUTTONDOWN = 0x0207;
+        private const int WM_NCLBUTTONDOWN = 0x00A1;
+        private const int WM_NCRBUTTONDOWN = 0x00A4;
+        private const int WM_DISMISS_FLYOUT = 0x8005;
+
         private readonly List<MenuRow> _rows = new List<MenuRow>();
+        private Rectangle _closeHeaderRect;
         private Rectangle _pauseRect;
         private Rectangle _exitRect;
         private int _hoverRowIndex = -1;
+        private bool _hoverHeaderClose = false;
         private int _hoverFooter = 0; // 0 = none, 1 = pause, 2 = exit
         private bool _isLight;
         private float _scale = 1f;
         private bool _suppressDeactivate = false;
+        private int _shownTick = 0;
+        private Rectangle _screenBounds = Rectangle.Empty;
+        private IntPtr _mouseHookId = IntPtr.Zero;
+        private readonly NativeMethods.LowLevelMouseProc _mouseHookProc;
         public int LastDeactivateTick = -10000;
         public Point LastDeactivateCursor = Point.Empty;
 
@@ -1733,12 +1747,13 @@ namespace CopilotKeyToAI
             KeyPreview = true;
 
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            _mouseHookProc = MouseHookCallback;
 
             KeyDown += delegate(object sender, KeyEventArgs e)
             {
                 if (e.KeyCode == Keys.Escape)
                 {
-                    Hide();
+                    DismissFlyout();
                 }
             };
 
@@ -1746,20 +1761,114 @@ namespace CopilotKeyToAI
             {
                 if (!_suppressDeactivate)
                 {
-                    LastDeactivateTick = Environment.TickCount;
-                    LastDeactivateCursor = Cursor.Position;
-                    Hide();
+                    DismissFlyout();
                 }
             };
+
+            VisibleChanged += delegate
+            {
+                if (!Visible)
+                {
+                    UninstallOutsideClickHook();
+                }
+            };
+
+            LocationChanged += delegate { UpdateCachedScreenBounds(); };
+            SizeChanged += delegate { UpdateCachedScreenBounds(); };
 
             MouseMove += OnMouseMoveHandler;
             MouseLeave += delegate
             {
                 _hoverRowIndex = -1;
+                _hoverHeaderClose = false;
                 _hoverFooter = 0;
                 Invalidate();
             };
             MouseUp += OnMouseUpHandler;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            UninstallOutsideClickHook();
+            base.Dispose(disposing);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_DISMISS_FLYOUT)
+            {
+                if (!_suppressDeactivate && Visible)
+                {
+                    Hide();
+                }
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        private void UpdateCachedScreenBounds()
+        {
+            _screenBounds = new Rectangle(Left, Top, Width, Height);
+        }
+
+        public void DismissFlyout()
+        {
+            LastDeactivateTick = Environment.TickCount;
+            LastDeactivateCursor = Cursor.Position;
+            UninstallOutsideClickHook();
+            if (Visible)
+            {
+                Hide();
+            }
+        }
+
+        private void InstallOutsideClickHook()
+        {
+            if (_mouseHookId != IntPtr.Zero) return;
+            try
+            {
+                using (Process curProcess = Process.GetCurrentProcess())
+                using (ProcessModule curModule = curProcess.MainModule)
+                {
+                    _mouseHookId = NativeMethods.SetWindowsHookExMouse(WH_MOUSE_LL, _mouseHookProc, NativeMethods.GetModuleHandle(curModule.ModuleName), 0);
+                }
+            }
+            catch { }
+        }
+
+        private void UninstallOutsideClickHook()
+        {
+            if (_mouseHookId != IntPtr.Zero)
+            {
+                try { NativeMethods.UnhookWindowsHookEx(_mouseHookId); } catch { }
+                _mouseHookId = IntPtr.Zero;
+            }
+        }
+
+        private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0 && !_suppressDeactivate)
+            {
+                int msg = wParam.ToInt32();
+                if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN ||
+                    msg == WM_NCLBUTTONDOWN || msg == WM_NCRBUTTONDOWN)
+                {
+                    if (unchecked(Environment.TickCount - _shownTick) > 100)
+                    {
+                        NativeMethods.MSLLHOOKSTRUCT ms = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(lParam);
+                        if (!_screenBounds.Contains(ms.pt.X, ms.pt.Y))
+                        {
+                            LastDeactivateTick = Environment.TickCount;
+                            LastDeactivateCursor = new Point(ms.pt.X, ms.pt.Y);
+                            if (IsHandleCreated)
+                            {
+                                NativeMethods.PostMessage(Handle, WM_DISMISS_FLYOUT, IntPtr.Zero, IntPtr.Zero);
+                            }
+                        }
+                    }
+                }
+            }
+            return NativeMethods.CallNextHookEx(_mouseHookId, nCode, wParam, lParam);
         }
 
         protected override CreateParams CreateParams
@@ -1858,12 +1967,15 @@ namespace CopilotKeyToAI
             int innerW = width - padX * 2;
             int y = S(8);
 
-            // Header
+            // Header + subtle top-right close menu button
+            Rectangle headerBounds = new Rectangle(padX, y, innerW, S(30));
+            int closeSz = S(22);
+            _closeHeaderRect = new Rectangle(headerBounds.Right - closeSz - S(2), y + (headerBounds.Height - closeSz) / 2, closeSz, closeSz);
             _rows.Add(new MenuRow
             {
                 Kind = RowKind.Header,
                 Label = "Copilot Key → AI",
-                Bounds = new Rectangle(padX, y, innerW, S(30))
+                Bounds = headerBounds
             });
             y += S(32);
 
@@ -2122,46 +2234,77 @@ namespace CopilotKeyToAI
             if (y < wa.Top + S(10)) y = wa.Top + S(10);
 
             Location = new Point(x, y);
+            UpdateCachedScreenBounds();
             _hoverRowIndex = -1;
+            _hoverHeaderClose = false;
             _hoverFooter = 0;
+            _shownTick = Environment.TickCount;
 
             Show();
-            NativeMethods.SetForegroundWindow(Handle);
-            Activate();
+            ForceActivateFlyout();
+            InstallOutsideClickHook();
             Invalidate();
+        }
+
+        private void ForceActivateFlyout()
+        {
+            IntPtr fgHwnd = NativeMethods.GetForegroundWindow();
+            uint currentThread = NativeMethods.GetCurrentThreadId();
+            uint dummyPid;
+            uint fgThread = fgHwnd != IntPtr.Zero ? NativeMethods.GetWindowThreadProcessId(fgHwnd, out dummyPid) : 0;
+            bool attached = false;
+            try
+            {
+                if (fgThread != 0 && fgThread != currentThread)
+                {
+                    attached = NativeMethods.AttachThreadInput(currentThread, fgThread, true);
+                }
+                NativeMethods.BringWindowToTop(Handle);
+                NativeMethods.SetForegroundWindow(Handle);
+                Activate();
+            }
+            finally
+            {
+                if (attached) NativeMethods.AttachThreadInput(currentThread, fgThread, false);
+            }
         }
 
         private void OnMouseMoveHandler(object sender, MouseEventArgs e)
         {
             int newRow = -1;
             int newFooter = 0;
+            bool newHeaderClose = _closeHeaderRect.Contains(e.Location);
 
-            if (_pauseRect.Contains(e.Location))
+            if (!newHeaderClose)
             {
-                newFooter = 1;
-            }
-            else if (_exitRect.Contains(e.Location))
-            {
-                newFooter = 2;
-            }
-            else
-            {
-                for (int i = 0; i < _rows.Count; i++)
+                if (_pauseRect.Contains(e.Location))
                 {
-                    MenuRow r = _rows[i];
-                    if (r.OnClick != null && r.Bounds.Contains(e.Location))
+                    newFooter = 1;
+                }
+                else if (_exitRect.Contains(e.Location))
+                {
+                    newFooter = 2;
+                }
+                else
+                {
+                    for (int i = 0; i < _rows.Count; i++)
                     {
-                        newRow = i;
-                        break;
+                        MenuRow r = _rows[i];
+                        if (r.OnClick != null && r.Bounds.Contains(e.Location))
+                        {
+                            newRow = i;
+                            break;
+                        }
                     }
                 }
             }
 
-            if (newRow != _hoverRowIndex || newFooter != _hoverFooter)
+            if (newRow != _hoverRowIndex || newFooter != _hoverFooter || newHeaderClose != _hoverHeaderClose)
             {
                 _hoverRowIndex = newRow;
                 _hoverFooter = newFooter;
-                Cursor = (newRow >= 0 || newFooter > 0) ? Cursors.Hand : Cursors.Default;
+                _hoverHeaderClose = newHeaderClose;
+                Cursor = (newRow >= 0 || newFooter > 0 || newHeaderClose) ? Cursors.Hand : Cursors.Default;
                 Invalidate();
             }
         }
@@ -2169,6 +2312,12 @@ namespace CopilotKeyToAI
         private void OnMouseUpHandler(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
+
+            if (_closeHeaderRect.Contains(e.Location))
+            {
+                DismissFlyout();
+                return;
+            }
 
             if (_pauseRect.Contains(e.Location))
             {
@@ -2222,14 +2371,14 @@ namespace CopilotKeyToAI
                     if (r.Kind == RowKind.Header)
                     {
                         TextRenderer.DrawText(g, r.Label, headerFont,
-                            new Rectangle(r.Bounds.X + S(8), r.Bounds.Y, r.Bounds.Width - S(72), r.Bounds.Height),
+                            new Rectangle(r.Bounds.X + S(8), r.Bounds.Y, r.Bounds.Width - S(96), r.Bounds.Height),
                             _fg, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
 
                         string badgeText = _settings.Paused ? "Paused" : "Active";
                         Color badgeFg = _settings.Paused ? _warning : _success;
                         Size badgeSz = TextRenderer.MeasureText(badgeText, badgeFont);
                         Rectangle badgeRect = new Rectangle(
-                            r.Bounds.Right - badgeSz.Width - S(14),
+                            _closeHeaderRect.Left - badgeSz.Width - S(14),
                             r.Bounds.Y + (r.Bounds.Height - S(20)) / 2,
                             badgeSz.Width + S(8),
                             S(20)
@@ -2237,6 +2386,20 @@ namespace CopilotKeyToAI
                         FillRoundedRect(g, _surface, badgeRect, S(5));
                         TextRenderer.DrawText(g, badgeText, badgeFont, badgeRect, badgeFg,
                             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+
+                        // Subtle top-right close flyout button (hides menu, keeps app running in tray)
+                        if (_hoverHeaderClose)
+                        {
+                            FillRoundedRect(g, _hover, _closeHeaderRect, S(5));
+                        }
+                        using (Pen closePen = new Pen(_hoverHeaderClose ? _fg : _muted, Math.Max(1.4f, 1.4f * _scale)))
+                        {
+                            closePen.StartCap = LineCap.Round;
+                            closePen.EndCap = LineCap.Round;
+                            float pad = _closeHeaderRect.Width * 0.30f;
+                            g.DrawLine(closePen, _closeHeaderRect.X + pad, _closeHeaderRect.Y + pad, _closeHeaderRect.Right - pad, _closeHeaderRect.Bottom - pad);
+                            g.DrawLine(closePen, _closeHeaderRect.Right - pad, _closeHeaderRect.Y + pad, _closeHeaderRect.X + pad, _closeHeaderRect.Bottom - pad);
+                        }
                     }
                     else if (r.Kind == RowKind.Separator)
                     {
@@ -2529,7 +2692,7 @@ namespace CopilotKeyToAI
                     if (_flyout.Visible || WasJustDeactivatedAtTrayIcon())
                     {
                         _suppressNextTrayMouseUp = true;
-                        if (_flyout.Visible) _flyout.Hide();
+                        if (_flyout.Visible) _flyout.DismissFlyout();
                     }
                     else
                     {
@@ -2548,7 +2711,7 @@ namespace CopilotKeyToAI
                     }
                     if (_flyout.Visible)
                     {
-                        _flyout.Hide();
+                        _flyout.DismissFlyout();
                     }
                     else if (!WasJustDeactivatedAtTrayIcon())
                     {
@@ -2776,8 +2939,22 @@ namespace CopilotKeyToAI
             public IntPtr dwExtraInfo;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MSLLHOOKSTRUCT
+        {
+            public POINT pt;
+            public uint mouseData;
+            public uint flags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
         public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+        public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowsHookEx", CharSet = CharSet.Auto, SetLastError = true)]
+        public static extern IntPtr SetWindowsHookExMouse(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
