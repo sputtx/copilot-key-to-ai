@@ -1,12 +1,12 @@
-# Copilot Key to AI (Windows 11 System Tray Switcher)
+# Copilot Key to AI (Windows 10/11 System Tray Switcher)
 
 [![Release](https://img.shields.io/github/v/release/sputtx/copilot-key-to-ai?color=0078D6&label=release)](https://github.com/sputtx/copilot-key-to-ai/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Windows%2011-0078D6?logo=windows11&logoColor=white)](https://github.com/sputtx/copilot-key-to-ai)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows11&logoColor=white)](https://github.com/sputtx/copilot-key-to-ai)
 [![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)](https://github.com/sputtx/copilot-key-to-ai)
-[![Tests](https://img.shields.io/badge/tests-52%20passing-brightgreen)](tests/ci_tests.ps1)
+[![Tests](https://img.shields.io/badge/tests-58%20passing-brightgreen)](tests/ci_tests.ps1)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-An ultra-lightweight, zero-dependency **Windows 11 system tray app** that remaps your keyboard's physical **Copilot key** (usually next to `Alt Gr` / `Right Alt`) to toggle your favorite AI assistant — desktop app, web AI, or any custom `.exe` / URL.
+An ultra-lightweight, zero-dependency **Windows 10 & 11 system tray app** that remaps your keyboard's physical **Copilot key** — or classic **Menu key** (usually right next to `Alt Gr` / `Right Alt` on desktops and pre-2024 laptops) — to toggle your favorite AI assistant, desktop app, web AI, or any custom `.exe` / URL.
 
 <p align="center">
   <img src="assets/preview.png" width="300" alt="Copilot Key to AI — Windows 11 system tray menu" />
@@ -21,6 +21,10 @@ An ultra-lightweight, zero-dependency **Windows 11 system tray app** that remaps
   - **`Installed apps`** — Automatically lists only the AI desktop apps actually installed on your PC (supports Microsoft Store / MSIX packages, standard `.exe` installers, custom drives like `D:\`, and Scoop).
   - **`Open in browser`** — Any web-capable AI you haven't installed locally works immediately in your default browser — with smart window toggling (focuses or minimizes your active AI browser window instead of spamming duplicate tabs, and **never alters your window size or maximized/snapped state**).
   - **`Custom App (.exe) / URL…`** — Bind the Copilot key to *any* local `.exe` application or `https://` web tool (e.g., DeepSeek, Mistral Le Chat, Open WebUI, local tools).
+- **Works on Both Copilot Laptops & Standard Keyboards (`Key to remap`):**
+  - **`Copilot key`** *(default)* — Remaps the dedicated Copilot key (`LWin + LShift + F23`) on modern Windows 11 PCs.
+  - **`Menu key`** — Remaps the classic Context Menu / Application key (`VK_APPS`, right next to `Alt Gr` on desktop/mechanical keyboards and older laptops) while leaving any Copilot key untouched.
+  - **`Copilot + Menu key`** — Activates both keys simultaneously (ideal when docking a Copilot laptop to an external desktop keyboard).
 - **True Toggle Behavior:**
   - **1st press** (closed, in tray, minimized, or behind other windows) → Opens/restores and brings the AI window cleanly into focus.
   - **2nd press** (already focused) → Either **Closes cleanly to the system tray** (eliminates periodic orange taskbar flashing in Electron apps like Gemini/Claude) or **Minimizes** safely (default for code editors like Antigravity, Cursor, Windsurf, VS Code).
@@ -60,7 +64,7 @@ irm https://raw.githubusercontent.com/sputtx/copilot-key-to-ai/main/web-install.
 ```
 
 ### Option 2: Download ZIP (No Git or Terminal Needed)
-1. Download **`CopilotKeyToAI-v1.0.0.zip`** from [**Releases**](https://github.com/sputtx/copilot-key-to-ai/releases/latest) (or click **Code → Download ZIP**) and extract the folder.
+1. Download **`CopilotKeyToAI-v1.1.0.zip`** from [**Releases**](https://github.com/sputtx/copilot-key-to-ai/releases/latest) (or click **Code → Download ZIP**) and extract the folder.
 2. Double-click **`Install.cmd`**.
 
 ### Option 3: Git Clone
@@ -71,8 +75,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 Once installed:
-- Press your **Copilot key** right away to toggle your AI app!
-- Click the sparkle icon (`✦`) inside the **`^`** system tray overflow menu anytime to switch AI apps, change *Close to tray* vs *Minimize*, toggle *Start with Windows*, *Pause*, or *Exit*.
+- Press your **Copilot key** right away to toggle your AI app (or open the tray menu to enable the **Menu key** on standard keyboards)!
+- Click the sparkle icon (`✦`) inside the **`^`** system tray overflow menu anytime to switch AI apps, pick *Copilot key* / *Menu key* / *Copilot + Menu key*, change *Close to tray* vs *Minimize*, toggle *Start with Windows*, *Pause*, or *Exit*.
 
 ---
 
@@ -88,7 +92,7 @@ This stops the background tray process, removes the per-user autostart entry, an
 
 ## Security & Privacy
 
-- **Strict single-key inspection:** The Win32 low-level keyboard hook (`WH_KEYBOARD_LL`) inspects **only** virtual key `VK_F23` (`0x86`, sent by the Windows 11 Copilot key chord `LWin + LShift + F23`, Windows Touch Keyboard Copilot key, or mapped Copilot macro buttons). Every other keystroke passes straight to Windows untouched.
+- **Strict key inspection:** The Win32 low-level keyboard hook (`WH_KEYBOARD_LL`) inspects **only** `VK_F23` (`0x86`, the Copilot key) and/or `VK_APPS` (`0x5D`, the Menu key, only when explicitly selected in *Key to remap*). Every other keystroke passes straight to Windows untouched.
 - **Zero logging, zero network access:** Nothing is logged, stored, or transmitted over the network.
 - **Hardened target validation:** Custom URLs strictly allow only `https://` and `http://` schemes (rejecting `javascript:`, `file://`, etc.). Custom executables strictly require an existing local drive `.exe` path (rejecting UNC/SMB network paths `\\...` and shell arguments) and launch with `UseShellExecute = false`. XML manifest parsing disables external entity resolution (`XmlResolver = null`).
 - **100% auditable:** You compile the readable C# source locally on your PC — no precompiled unsigned binaries or SmartScreen warnings.
@@ -99,7 +103,7 @@ This stops the background tray process, removes the per-user autostart entry, an
 
 - **Target app is running as Administrator:**  
   Because `CopilotKeyToAI` intentionally runs with standard user privileges (least privilege), Windows User Interface Privilege Isolation (UIPI) blocks non-elevated apps from minimizing or intercepting shortcuts while an elevated (*Run as Administrator*) window has focus. Run your editor as a standard user, or launch `CopilotKeyToAI.exe` elevated if you regularly work inside elevated IDE windows.
-- **Using without a physical Copilot key (Stream Deck / mouse macro / custom shortcut):**  
+- **Using without a Copilot or Menu key (Stream Deck / mouse macro / custom shortcut):**  
   Invoke `CopilotKeyToAI.exe --toggle` from any macro tool or shortcut to trigger the exact same toggle action on demand.
 
 ---

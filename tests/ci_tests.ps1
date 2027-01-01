@@ -89,6 +89,24 @@ $sanitizeMethod = $settingsType.GetMethod("SanitizeSingleLine", $bf)
 $sanitized = $sanitizeMethod.Invoke($null, @("gemini`r`nPaused=true`0"))
 Assert-Check "Security: Sanitize control chars in settings.ini" ($sanitized -eq "geminiPaused=true") "Result='$sanitized'"
 
+$kbEnumType  = $asm.GetType("CopilotKeyToAI.KeyBindingMode")
+$ctxType     = $asm.GetType("CopilotKeyToAI.TrayAppContext")
+$mParseKb    = $settingsType.GetMethod("ParseKeyBinding", $bf)
+$mFormatKb   = $settingsType.GetMethod("FormatKeyBinding", $bf)
+$mShouldKey  = $ctxType.GetMethod("ShouldInterceptKey", $bf)
+$kbCopilot   = [Enum]::Parse($kbEnumType, "CopilotOnly")
+$kbMenu      = [Enum]::Parse($kbEnumType, "MenuOnly")
+$kbBoth      = [Enum]::Parse($kbEnumType, "CopilotAndMenu")
+$defSettings = [Activator]::CreateInstance($settingsType)
+$defKbVal    = $settingsType.GetField("KeyBinding", [System.Reflection.BindingFlags]'Public,NonPublic,Instance').GetValue($defSettings)
+
+Assert-Check "KeyBinding: Default is CopilotOnly (Menu key unchecked)" ($defKbVal -eq $kbCopilot) "Default=$defKbVal"
+Assert-Check "KeyBinding: Parse & Format roundtrip" ($mParseKb.Invoke($null, @("MenuOnly")) -eq $kbMenu -and $mParseKb.Invoke($null, @("CopilotAndMenu")) -eq $kbBoth -and $mFormatKb.Invoke($null, @($kbBoth)) -eq "CopilotAndMenu")
+Assert-Check "KeyBinding: CopilotOnly intercepts VK_F23 (0x86) & ignores VK_APPS (0x5D)" ([bool]$mShouldKey.Invoke($null, @([uint32]0x86, $kbCopilot)) -and -not [bool]$mShouldKey.Invoke($null, @([uint32]0x5D, $kbCopilot)))
+Assert-Check "KeyBinding: MenuOnly intercepts VK_APPS (0x5D) & ignores VK_F23 (0x86)" ([bool]$mShouldKey.Invoke($null, @([uint32]0x5D, $kbMenu)) -and -not [bool]$mShouldKey.Invoke($null, @([uint32]0x86, $kbMenu)))
+Assert-Check "KeyBinding: CopilotAndMenu intercepts both VK_F23 and VK_APPS" ([bool]$mShouldKey.Invoke($null, @([uint32]0x86, $kbBoth)) -and [bool]$mShouldKey.Invoke($null, @([uint32]0x5D, $kbBoth)))
+Assert-Check "Security: Never intercept regular typing keys (e.g. 'A' 0x41)" (-not [bool]$mShouldKey.Invoke($null, @([uint32]0x41, $kbCopilot)) -and -not [bool]$mShouldKey.Invoke($null, @([uint32]0x41, $kbMenu)) -and -not [bool]$mShouldKey.Invoke($null, @([uint32]0x41, $kbBoth)))
+
 Assert-Check "URL Keyword: chat.deepseek.com -> deepseek" ($mExtract.Invoke($null, @("https://chat.deepseek.com")) -eq "deepseek")
 Assert-Check "URL Keyword: chat.mistral.ai -> mistral" ($mExtract.Invoke($null, @("https://chat.mistral.ai")) -eq "mistral")
 Assert-Check "URL Keyword: example.co.uk -> example" ($mExtract.Invoke($null, @("https://example.co.uk")) -eq "example")

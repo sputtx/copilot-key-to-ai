@@ -1,7 +1,7 @@
-// CopilotKeyToAI — Ultra-lightweight Windows 11 system tray app that remaps the Copilot key
-// (LWin + LShift + F23) to toggle your favorite AI desktop app, web AI, or any custom .exe / URL.
+// CopilotKeyToAI — Ultra-lightweight Windows 10/11 system tray app that remaps the Copilot key
+// (LWin + LShift + F23) and/or Menu key (VK_APPS) to toggle your favorite AI desktop app, web AI, or custom .exe / URL.
 // Zero external dependencies — compiles natively with Windows' built-in .NET Framework csc.exe.
-// Security: Only inspects VK_F23 (Copilot key). Never logs keys, never makes network requests, no admin needed.
+// Security: Strictly inspects only VK_F23 and/or VK_APPS. Never logs keys, zero network requests, no admin needed.
 // License: MIT
 
 using System;
@@ -27,6 +27,13 @@ namespace CopilotKeyToAI
         Minimize
     }
 
+    internal enum KeyBindingMode
+    {
+        CopilotOnly,
+        MenuOnly,
+        CopilotAndMenu
+    }
+
     internal sealed class AppPreset
     {
         public string Id;
@@ -47,8 +54,30 @@ namespace CopilotKeyToAI
     {
         public string SelectedId = "gemini";
         public SecondPressMode Mode = SecondPressMode.CloseToTray;
+        public KeyBindingMode KeyBinding = KeyBindingMode.CopilotOnly;
         public bool Paused = false;
         public string CustomTarget = ""; // Validated .exe file path or https:// URL
+
+        internal static KeyBindingMode ParseKeyBinding(string val)
+        {
+            if (string.Equals(val, "MenuOnly", StringComparison.OrdinalIgnoreCase))
+            {
+                return KeyBindingMode.MenuOnly;
+            }
+            if (string.Equals(val, "CopilotAndMenu", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(val, "Both", StringComparison.OrdinalIgnoreCase))
+            {
+                return KeyBindingMode.CopilotAndMenu;
+            }
+            return KeyBindingMode.CopilotOnly;
+        }
+
+        internal static string FormatKeyBinding(KeyBindingMode mode)
+        {
+            if (mode == KeyBindingMode.MenuOnly) return "MenuOnly";
+            if (mode == KeyBindingMode.CopilotAndMenu) return "CopilotAndMenu";
+            return "CopilotOnly";
+        }
 
         private static string SettingsPath
         {
@@ -83,6 +112,10 @@ namespace CopilotKeyToAI
                             s.Mode = string.Equals(val, "Minimize", StringComparison.OrdinalIgnoreCase)
                                 ? SecondPressMode.Minimize
                                 : SecondPressMode.CloseToTray;
+                        }
+                        else if (string.Equals(key, "KeyBinding", StringComparison.OrdinalIgnoreCase))
+                        {
+                            s.KeyBinding = ParseKeyBinding(val);
                         }
                         else if (string.Equals(key, "Paused", StringComparison.OrdinalIgnoreCase))
                         {
@@ -149,6 +182,7 @@ namespace CopilotKeyToAI
                 {
                     "SelectedId=" + SanitizeSingleLine(SelectedId ?? "gemini"),
                     "Mode=" + (Mode == SecondPressMode.Minimize ? "Minimize" : "CloseToTray"),
+                    "KeyBinding=" + FormatKeyBinding(KeyBinding),
                     "Paused=" + (Paused ? "true" : "false"),
                     "CustomTarget=" + SanitizeSingleLine(CustomTarget ?? "")
                 };
@@ -1762,7 +1796,7 @@ namespace CopilotKeyToAI
 
     internal sealed class TrayFlyoutForm : Form
     {
-        private enum RowKind { Header, Section, AppRadio, CustomRadio, ModeRadio, Checkbox, Separator, FooterButtons }
+        private enum RowKind { Header, Section, AppRadio, CustomRadio, ModeRadio, KeyRadio, Checkbox, Separator, FooterButtons }
 
         private sealed class MenuRow
         {
@@ -1771,6 +1805,7 @@ namespace CopilotKeyToAI
             public string Label;
             public bool Checked;
             public bool Enabled = true;
+            public bool ShowMenuKeyGlyph = false;
             public Rectangle Bounds;
             public Action OnClick;
         }
@@ -2269,6 +2304,66 @@ namespace CopilotKeyToAI
             _rows.Add(new MenuRow { Kind = RowKind.Separator, Bounds = new Rectangle(padX, y, innerW, S(9)) });
             y += S(9);
 
+            // Key to remap radio group (Copilot key selected by default)
+            _rows.Add(new MenuRow { Kind = RowKind.Section, Label = "Key to remap", Bounds = new Rectangle(padX, y, innerW, S(20)) });
+            y += S(21);
+
+            _rows.Add(new MenuRow
+            {
+                Kind = RowKind.KeyRadio,
+                Label = "Copilot key",
+                Checked = _settings.KeyBinding == KeyBindingMode.CopilotOnly,
+                Bounds = new Rectangle(padX, y, innerW, S(28)),
+                OnClick = delegate
+                {
+                    _settings.KeyBinding = KeyBindingMode.CopilotOnly;
+                    _settings.Save();
+                    _onChanged();
+                    RebuildLayout();
+                    Invalidate();
+                }
+            });
+            y += S(29);
+
+            _rows.Add(new MenuRow
+            {
+                Kind = RowKind.KeyRadio,
+                Label = "Menu key",
+                ShowMenuKeyGlyph = true,
+                Checked = _settings.KeyBinding == KeyBindingMode.MenuOnly,
+                Bounds = new Rectangle(padX, y, innerW, S(28)),
+                OnClick = delegate
+                {
+                    _settings.KeyBinding = KeyBindingMode.MenuOnly;
+                    _settings.Save();
+                    _onChanged();
+                    RebuildLayout();
+                    Invalidate();
+                }
+            });
+            y += S(29);
+
+            _rows.Add(new MenuRow
+            {
+                Kind = RowKind.KeyRadio,
+                Label = "Copilot + Menu key",
+                ShowMenuKeyGlyph = true,
+                Checked = _settings.KeyBinding == KeyBindingMode.CopilotAndMenu,
+                Bounds = new Rectangle(padX, y, innerW, S(28)),
+                OnClick = delegate
+                {
+                    _settings.KeyBinding = KeyBindingMode.CopilotAndMenu;
+                    _settings.Save();
+                    _onChanged();
+                    RebuildLayout();
+                    Invalidate();
+                }
+            });
+            y += S(29);
+
+            _rows.Add(new MenuRow { Kind = RowKind.Separator, Bounds = new Rectangle(padX, y, innerW, S(9)) });
+            y += S(9);
+
             // Autostart checkbox
             bool autoOn = AutostartHelper.IsEnabled();
             _rows.Add(new MenuRow
@@ -2685,7 +2780,7 @@ namespace CopilotKeyToAI
                             new Rectangle(r.Bounds.X + S(8), r.Bounds.Y, r.Bounds.Width - S(8), r.Bounds.Height),
                             _muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
                     }
-                    else if (r.Kind == RowKind.AppRadio || r.Kind == RowKind.CustomRadio || r.Kind == RowKind.ModeRadio)
+                    else if (r.Kind == RowKind.AppRadio || r.Kind == RowKind.CustomRadio || r.Kind == RowKind.ModeRadio || r.Kind == RowKind.KeyRadio)
                     {
                         if (r.Enabled)
                         {
@@ -2704,9 +2799,21 @@ namespace CopilotKeyToAI
                         int ry = r.Bounds.Y + (r.Bounds.Height - d) / 2;
                         DrawRadio(g, rx, ry, d, r.Checked, r.Enabled);
 
-                        TextRenderer.DrawText(g, r.Label, (r.Enabled && r.Checked) ? itemBoldFont : itemFont,
-                            new Rectangle(rx + d + S(9), r.Bounds.Y, r.Bounds.Width - (d + S(24)), r.Bounds.Height),
+                        Font rowFont = (r.Enabled && r.Checked) ? itemBoldFont : itemFont;
+                        int textX = rx + d + S(9);
+                        int glyphReserve = r.ShowMenuKeyGlyph ? S(22) : 0;
+                        Rectangle labelRect = new Rectangle(textX, r.Bounds.Y, r.Bounds.Width - (d + S(24) + glyphReserve), r.Bounds.Height);
+                        TextRenderer.DrawText(g, r.Label, rowFont, labelRect,
                             r.Enabled ? _fg : _disabled, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+
+                        if (r.ShowMenuKeyGlyph)
+                        {
+                            Size measured = TextRenderer.MeasureText(g, r.Label, rowFont, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding);
+                            int glyphSz = S(14);
+                            int gx = Math.Min(r.Bounds.Right - glyphSz - S(8), textX + measured.Width + S(6));
+                            int gy = r.Bounds.Y + (r.Bounds.Height - glyphSz) / 2;
+                            DrawMenuKeyGlyph(g, gx, gy, glyphSz);
+                        }
                     }
                     else if (r.Kind == RowKind.Checkbox)
                     {
@@ -2748,6 +2855,31 @@ namespace CopilotKeyToAI
                 {
                     g.FillEllipse(dot, x + off, y + off, inner, inner);
                 }
+            }
+        }
+
+        private void DrawMenuKeyGlyph(Graphics g, int x, int y, int sz)
+        {
+            int boxW = Math.Max(9, (int)Math.Round(sz * 0.78));
+            int boxH = Math.Max(10, (int)Math.Round(sz * 0.90));
+            int ox = x + (sz - boxW) / 2;
+            int oy = y + (sz - boxH) / 2;
+            float stroke = Math.Max(1.25f, 1.25f * _scale);
+
+            DrawRoundedRectBorder(g, _muted, new Rectangle(ox, oy, boxW, boxH), Math.Max(2, S(2)), stroke);
+
+            using (Pen linePen = new Pen(_muted, stroke))
+            {
+                linePen.StartCap = LineCap.Round;
+                linePen.EndCap = LineCap.Round;
+                float lx1 = ox + boxW * 0.26f;
+                float lx2 = ox + boxW * 0.74f - 1f;
+                float ly1 = oy + (boxH - 1f) * 0.30f;
+                float ly2 = oy + (boxH - 1f) * 0.50f;
+                float ly3 = oy + (boxH - 1f) * 0.70f;
+                g.DrawLine(linePen, lx1, ly1, lx2, ly1);
+                g.DrawLine(linePen, lx1, ly2, lx2, ly2);
+                g.DrawLine(linePen, lx1, ly3, lx2, ly3);
             }
         }
 
@@ -2928,6 +3060,7 @@ namespace CopilotKeyToAI
         private const int WM_SYSKEYDOWN = 0x0104;
         private const int WM_SYSKEYUP = 0x0105;
         private const int VK_F23 = 0x86;
+        private const int VK_APPS = 0x5D;
         private const int WM_TOGGLE_TARGET = 0x8001;
         private const int WM_REHOOK = 0x8002;
         private const int WM_REFRESH_VISUALS = 0x8003;
@@ -2940,6 +3073,7 @@ namespace CopilotKeyToAI
         private readonly NativeMethods.LowLevelKeyboardProc _hookProc;
         private IntPtr _hookId;
         private bool _f23Down;
+        private bool _appsDown;
         private int _lastTriggerTick;
         private int _toggleInFlight;
         private TrayPlacementSnapshot _pendingPlacement;
@@ -3009,6 +3143,7 @@ namespace CopilotKeyToAI
                     _hookId = IntPtr.Zero;
                 }
                 _f23Down = false;
+                _appsDown = false;
                 Interlocked.Exchange(ref _toggleInFlight, 0);
                 InstallHook();
             }
@@ -3034,9 +3169,19 @@ namespace CopilotKeyToAI
         private void UpdateTrayVisuals()
         {
             string targetName = GetTargetDisplayName();
+            string keyPrefix = "Copilot Key";
+            if (_settings.KeyBinding == KeyBindingMode.MenuOnly)
+            {
+                keyPrefix = "Menu Key";
+            }
+            else if (_settings.KeyBinding == KeyBindingMode.CopilotAndMenu)
+            {
+                keyPrefix = "Copilot/Menu Key";
+            }
+
             string tip = _settings.Paused
-                ? "Copilot Key → Paused"
-                : "Copilot Key → " + targetName;
+                ? keyPrefix + " → Paused"
+                : keyPrefix + " → " + targetName;
             if (tip.Length > 63) tip = tip.Substring(0, 63);
             _trayIcon.Text = tip;
 
@@ -3066,28 +3211,51 @@ namespace CopilotKeyToAI
             return p != null ? p.Name : "AI";
         }
 
+        internal static bool ShouldInterceptKey(uint vkCode, KeyBindingMode binding)
+        {
+            if (vkCode == VK_F23)
+            {
+                return binding == KeyBindingMode.CopilotOnly || binding == KeyBindingMode.CopilotAndMenu;
+            }
+            if (vkCode == VK_APPS)
+            {
+                return binding == KeyBindingMode.MenuOnly || binding == KeyBindingMode.CopilotAndMenu;
+            }
+            return false;
+        }
+
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0 && !_settings.Paused)
+            if (nCode >= 0)
             {
                 NativeMethods.KBDLLHOOKSTRUCT kbd = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
-                // Strictly inspect only VK_F23 (Copilot key — physical hardware, Windows Touch Keyboard, or mapped macro button).
-                // CopilotKeyToAI never emits VK_F23 itself, so there is zero re-entrancy risk.
-                if (kbd.vkCode == VK_F23)
+                // Strictly inspect only VK_F23 (Copilot key) and VK_APPS (Menu / Application key).
+                // CopilotKeyToAI never emits either key itself, so there is zero re-entrancy risk.
+                if (kbd.vkCode == VK_F23 || kbd.vkCode == VK_APPS)
                 {
+                    bool isF23 = kbd.vkCode == VK_F23;
+                    bool enabledForKey = !_settings.Paused && ShouldInterceptKey(kbd.vkCode, _settings.KeyBinding);
                     int msg = wParam.ToInt32();
+
                     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
                     {
+                        if (!enabledForKey)
+                        {
+                            return NativeMethods.CallNextHookEx(_hookId, nCode, wParam, lParam);
+                        }
+
                         int now = Environment.TickCount;
                         int elapsed = unchecked(now - _lastTriggerTick);
-                        // Auto-reset _f23Down if a KEYUP was ever lost (e.g. UAC, lock screen, sleep)
-                        if (_f23Down && elapsed > 800)
+                        bool wasDown = isF23 ? _f23Down : _appsDown;
+                        // Auto-reset if a KEYUP was ever lost (e.g. UAC, lock screen, sleep)
+                        if (wasDown && elapsed > 800)
                         {
-                            _f23Down = false;
+                            wasDown = false;
+                            if (isF23) _f23Down = false; else _appsDown = false;
                         }
-                        if (!_f23Down && elapsed > 280)
+                        if (!wasDown && elapsed > 280)
                         {
-                            _f23Down = true;
+                            if (isF23) _f23Down = true; else _appsDown = true;
                             _lastTriggerTick = now;
                             NativeMethods.PostMessage(_msgWindow.Handle, WM_TOGGLE_TARGET, IntPtr.Zero, IntPtr.Zero);
                         }
@@ -3095,8 +3263,13 @@ namespace CopilotKeyToAI
                     }
                     else if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
                     {
-                        _f23Down = false;
-                        return (IntPtr)1;
+                        bool wasDown = isF23 ? _f23Down : _appsDown;
+                        if (isF23) _f23Down = false; else _appsDown = false;
+                        if (enabledForKey || wasDown)
+                        {
+                            // Swallow KEYUP too (essential for VK_APPS, where Windows spawns WM_CONTEXTMENU on KEYUP)
+                            return (IntPtr)1;
+                        }
                     }
                 }
             }
